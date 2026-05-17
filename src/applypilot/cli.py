@@ -87,6 +87,10 @@ def run(
     workers: int = typer.Option(1, "--workers", "-w", help="Parallel threads for discovery/enrichment stages."),
     stream: bool = typer.Option(False, "--stream", help="Run stages concurrently (streaming mode)."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Preview stages without executing."),
+    model: Optional[str] = typer.Option(
+        None, "--model", "-m",
+        help="Override the LLM model (e.g. claude-sonnet-4-6, gemini-2.0-flash, gpt-4o). Defaults to provider default.",
+    ),
     validation: str = typer.Option(
         "normal",
         "--validation",
@@ -99,6 +103,9 @@ def run(
     ),
 ) -> None:
     """Run pipeline stages: discover, enrich, score, tailor, cover, pdf."""
+    import os
+    if model:
+        os.environ["LLM_MODEL"] = model
     _bootstrap()
 
     from applypilot.pipeline import run_pipeline
@@ -382,18 +389,23 @@ def doctor() -> None:
     import os
     has_gemini = bool(os.environ.get("GEMINI_API_KEY"))
     has_openai = bool(os.environ.get("OPENAI_API_KEY"))
+    has_anthropic = bool(os.environ.get("ANTHROPIC_API_KEY"))
     has_local = bool(os.environ.get("LLM_URL"))
+    model_override = os.environ.get("LLM_MODEL", "")
     if has_gemini:
-        model = os.environ.get("LLM_MODEL", "gemini-2.0-flash")
+        model = model_override or "gemini-2.0-flash"
         results.append(("LLM API key", ok_mark, f"Gemini ({model})"))
     elif has_openai:
-        model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
+        model = model_override or "gpt-4o-mini"
         results.append(("LLM API key", ok_mark, f"OpenAI ({model})"))
+    elif has_anthropic:
+        model = model_override or "claude-sonnet-4-6"
+        results.append(("LLM API key", ok_mark, f"Anthropic ({model})"))
     elif has_local:
         results.append(("LLM API key", ok_mark, f"Local: {os.environ.get('LLM_URL')}"))
     else:
         results.append(("LLM API key", fail_mark,
-                        "Set GEMINI_API_KEY in ~/.applypilot/.env (run 'applypilot init')"))
+                        "Set GEMINI_API_KEY or ANTHROPIC_API_KEY in ~/.applypilot/.env (run 'applypilot init')"))
 
     # --- Tier 3 checks ---
     # Claude Code CLI

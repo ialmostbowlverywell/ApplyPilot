@@ -478,8 +478,11 @@ def run_pipeline(
         f"[bold]ApplyPilot Pipeline[/bold] ({mode})",
         border_style="blue",
     ))
+    import os
+    model_display = os.environ.get("LLM_MODEL", "(provider default)")
     console.print(f"  Min score:  {min_score}")
     console.print(f"  Workers:    {workers}")
+    console.print(f"  Model:      {model_display}")
     console.print(f"  Validation: {validation_mode}")
     console.print(f"  Stages:     {' -> '.join(ordered)}")
 
