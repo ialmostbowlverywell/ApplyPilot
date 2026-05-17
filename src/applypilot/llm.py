@@ -2,9 +2,10 @@
 Unified LLM client for ApplyPilot.
 
 Auto-detects provider from environment:
-  GEMINI_API_KEY  -> Google Gemini (default: gemini-2.0-flash)
-  OPENAI_API_KEY  -> OpenAI (default: gpt-4o-mini)
-  LLM_URL         -> Local llama.cpp / Ollama compatible endpoint
+  GEMINI_API_KEY     -> Google Gemini (default: gemini-2.0-flash)
+  OPENAI_API_KEY     -> OpenAI (default: gpt-4o-mini)
+  ANTHROPIC_API_KEY  -> Anthropic Claude (default: claude-sonnet-4-6)
+  LLM_URL            -> Local llama.cpp / Ollama compatible endpoint
 
 LLM_MODEL env var overrides the model name for any provider.
 """
@@ -29,6 +30,7 @@ def _detect_provider() -> tuple[str, str, str]:
     """
     gemini_key = os.environ.get("GEMINI_API_KEY", "")
     openai_key = os.environ.get("OPENAI_API_KEY", "")
+    anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "")
     local_url = os.environ.get("LLM_URL", "")
     model_override = os.environ.get("LLM_MODEL", "")
 
@@ -46,6 +48,13 @@ def _detect_provider() -> tuple[str, str, str]:
             openai_key,
         )
 
+    if anthropic_key and not local_url:
+        return (
+            "https://api.anthropic.com",
+            model_override or "claude-sonnet-4-6",
+            anthropic_key,
+        )
+
     if local_url:
         return (
             local_url.rstrip("/"),
@@ -55,7 +64,7 @@ def _detect_provider() -> tuple[str, str, str]:
 
     raise RuntimeError(
         "No LLM provider configured. "
-        "Set GEMINI_API_KEY, OPENAI_API_KEY, or LLM_URL in your environment."
+        "Set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, or LLM_URL in your environment."
     )
 
 
@@ -73,15 +82,18 @@ _RATE_LIMIT_BASE_WAIT = 10
 
 _GEMINI_COMPAT_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 _GEMINI_NATIVE_BASE = "https://generativelanguage.googleapis.com/v1beta"
+_ANTHROPIC_BASE = "https://api.anthropic.com"
 
 
 class LLMClient:
-    """Thin LLM client supporting OpenAI-compatible and native Gemini endpoints.
+    """Thin LLM client supporting OpenAI-compatible, native Gemini, and native Anthropic endpoints.
 
     For Gemini keys, starts on the OpenAI-compat layer. On a 403 (which
     happens with preview/experimental models not exposed via compat), it
     automatically switches to the native generateContent API and stays there
     for the lifetime of the process.
+
+    For Anthropic keys, always uses the native /v1/messages API directly.
     """
 
     def __init__(self, base_url: str, model: str, api_key: str) -> None:
@@ -92,6 +104,8 @@ class LLMClient:
         # True once we've confirmed the native Gemini API works for this model
         self._use_native_gemini: bool = False
         self._is_gemini: bool = base_url.startswith(_GEMINI_COMPAT_BASE)
+        self._is_anthropic: bool = base_url.startswith(_ANTHROPIC_BASE)
+        self._use_native_anthropic: bool = self._is_anthropic
 
     # -- Native Gemini API --------------------------------------------------
 
@@ -143,6 +157,46 @@ class LLMClient:
         resp.raise_for_status()
         data = resp.json()
         return data["candidates"][0]["content"]["parts"][0]["text"]
+
+    # -- Native Anthropic API -----------------------------------------------
+
+    def _chat_native_anthropic(
+        self,
+        messages: list[dict],
+        temperature: float,
+        max_tokens: int,
+    ) -> str:
+        """Call the Anthropic /v1/messages API directly."""
+        system = ""
+        filtered: list[dict] = []
+        for msg in messages:
+            if msg["role"] == "system":
+                system = msg.get("content", "")
+            else:
+                filtered.append({"role": msg["role"], "content": msg.get("content", "")})
+
+        payload: dict = {
+            "model": self.model,
+            "max_tokens": max_tokens,
+            "messages": filtered,
+        }
+        if system:
+            payload["system"] = system
+        if temperature is not None:
+            payload["temperature"] = temperature
+
+        resp = self._client.post(
+            f"{_ANTHROPIC_BASE}/v1/messages",
+            json=payload,
+            headers={
+                "x-api-key": self.api_key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        return data["content"][0]["text"]
 
     # -- OpenAI-compat API --------------------------------------------------
 
@@ -201,6 +255,9 @@ class LLMClient:
 
         for attempt in range(_MAX_RETRIES):
             try:
+                if self._use_native_anthropic:
+                    return self._chat_native_anthropic(messages, temperature, max_tokens)
+
                 # Route to native Gemini if we've already confirmed it's needed
                 if self._use_native_gemini:
                     return self._chat_native_gemini(messages, temperature, max_tokens)
